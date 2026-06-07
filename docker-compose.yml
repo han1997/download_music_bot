@@ -1,0 +1,13 @@
+services:
+  telegram-music-bot:
+    image: ${IMAGE_NAME:-192.168.10.4:51001/download_music_bot:latest}
+    container_name: ${CONTAINER_NAME:-download_music_bot}
+    restart: ${RESTART_POLICY:-unless-stopped}
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      TZ: ${TZ:-Asia/Shanghai}
+      DOWNLOAD_DIR: ${DOWNLOAD_DIR:-/app/downloads}
+    volumes:
+      - ${HOST_DOWNLOAD_DIR:-./downloads}:${DOWNLOAD_DIR:-/app/downloads}

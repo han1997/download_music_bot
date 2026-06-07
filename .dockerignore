@@ -1,0 +1,9 @@
+node_modules/
+.env
+bot.stdout.log
+bot.stderr.log
+.git
+.gitignore
+.pw-profile-test/
+downloads/
+README.md

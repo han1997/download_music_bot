@@ -20,10 +20,36 @@ npm install
 npm start
 ```
 
+## Docker
+
+1. 复制 `.env.example` 为 `.env`，填好必要参数
+2. 构建镜像：
+
+```bash
+docker build -t 192.168.10.4:51001/download_music_bot:latest .
+```
+
+3. 启动容器：
+
+```bash
+docker compose up -d
+```
+
+4. 推送镜像：
+
+```bash
+docker push 192.168.10.4:51001/download_music_bot:latest
+```
+
 ## 配置
 
 配置在 `.env`：
 
+- `IMAGE_NAME`：Compose 使用的镜像名
+- `CONTAINER_NAME`：容器名
+- `RESTART_POLICY`：重启策略
+- `TZ`：容器时区
+- `HOST_DOWNLOAD_DIR`：宿主机下载目录挂载点
 - `BOT_TOKEN`：Telegram 机器人 token
 - `ALLOWED_USER_IDS`：允许使用机器人的 Telegram 用户 ID，多个用逗号分隔
 - `TELEGRAM_PROXY_URL`：仅 Telegram Bot API 使用的代理地址

@@ -43,6 +43,7 @@ class SearchSessionStore {
 }
 
 function createBot(config) {
+  const searchResultsPerPage = 5;
   const telegramOptions = {};
   if (config.telegramProxyUrl) {
     telegramOptions.agent = new HttpsProxyAgent(config.telegramProxyUrl);
@@ -54,6 +55,36 @@ function createBot(config) {
   const musicClient = new MusicClient(config);
   const store = new SearchSessionStore();
 
+  function getActor(ctx) {
+    return {
+      chatId: ctx.chat?.id ?? "unknown",
+      userId: ctx.from?.id ?? "unknown",
+      username: ctx.from?.username || "",
+    };
+  }
+
+  function logEvent(level, message, meta = {}) {
+    const payload = {
+      time: new Date().toISOString(),
+      level,
+      message,
+      ...meta,
+    };
+    const line = JSON.stringify(payload);
+    if (level === "error") {
+      console.error(line);
+      return;
+    }
+    console.log(line);
+  }
+
+  function logError(message, error, meta = {}) {
+    logEvent("error", message, {
+      ...meta,
+      error: error?.message || String(error),
+    });
+  }
+
   function isAuthorized(ctx) {
     return config.allowedUserIds.has(ctx.from?.id);
   }
@@ -63,55 +94,97 @@ function createBot(config) {
       return true;
     }
 
+    const actor = getActor(ctx);
+    logEvent("warn", "Unauthorized access attempt.", actor);
+
     if (ctx.answerCbQuery) {
-      await ctx.answerCbQuery("未授权使用此机器人。", { show_alert: true });
+      await ctx.answerCbQuery("Unauthorized.", { show_alert: true });
     } else {
-      await ctx.reply("未授权使用此机器人。");
+      await ctx.reply("Unauthorized.");
     }
     return false;
   }
 
-  function buildSearchMessage(query, tracks) {
-    const lines = ["<b>搜索结果</b>", `关键词：<code>${escapeHtml(query)}</code>`, ""];
+  function getSearchPageCount(tracks) {
+    return Math.max(1, Math.ceil(tracks.length / searchResultsPerPage));
+  }
 
-    tracks.forEach((track, index) => {
+  function normalizeSearchPage(tracks, page) {
+    const pageCount = getSearchPageCount(tracks);
+    const normalizedPage = Number.isFinite(page) ? page : 0;
+    return Math.min(Math.max(0, normalizedPage), pageCount - 1);
+  }
+
+  function buildSearchMessage(query, tracks, page = 0) {
+    const currentPage = normalizeSearchPage(tracks, page);
+    const startIndex = currentPage * searchResultsPerPage;
+    const pageTracks = tracks.slice(startIndex, startIndex + searchResultsPerPage);
+    const pageCount = getSearchPageCount(tracks);
+    const lines = [
+      "<b>Search Results</b>",
+      `Keyword: <code>${escapeHtml(query)}</code>`,
+      `Page: ${currentPage + 1}/${pageCount}`,
+      "",
+    ];
+
+    pageTracks.forEach((track, pageIndex) => {
+      const index = startIndex + pageIndex;
       const qualityText = track.qualities.map((quality) => formatQuality(quality)).join(" / ");
       lines.push(`${index + 1}. <b>${escapeHtml(track.name)}</b> - ${escapeHtml(track.artist)}`);
-      lines.push(`专辑：${escapeHtml(track.albumName)}`);
-      lines.push(`时长：${formatDuration(track.duration)} | 平台：${escapeHtml(track.platform)}`);
-      lines.push(`音质：${escapeHtml(qualityText || "Unknown")}`);
+      lines.push(`Album: ${escapeHtml(track.albumName)}`);
+      lines.push(`Duration: ${formatDuration(track.duration)} | Platform: ${escapeHtml(track.platform)}`);
+      lines.push(`Quality: ${escapeHtml(qualityText || "Unknown")}`);
       lines.push("");
     });
 
-    lines.push("点击下方按钮选择歌曲。");
+    lines.push("Click a button below to choose a track.");
     return lines.join("\n");
   }
 
-  function buildTrackButtons(sessionId, tracks) {
-    return Markup.inlineKeyboard(
-      tracks.map((track, index) => [
+  function buildTrackButtons(sessionId, tracks, page = 0) {
+    const currentPage = normalizeSearchPage(tracks, page);
+    const startIndex = currentPage * searchResultsPerPage;
+    const pageTracks = tracks.slice(startIndex, startIndex + searchResultsPerPage);
+    const pageCount = getSearchPageCount(tracks);
+    const buttons = pageTracks.map((track, pageIndex) => {
+      const index = startIndex + pageIndex;
+      return [
         Markup.button.callback(
           `${index + 1}. ${truncate(`${track.name} - ${track.artist}`, 48)}`,
           `pick:${sessionId}:${index}`,
         ),
-      ]),
-    );
+      ];
+    });
+
+    if (pageCount > 1) {
+      const navigationButtons = [];
+      if (currentPage > 0) {
+        navigationButtons.push(Markup.button.callback("Prev", `page:${sessionId}:${currentPage - 1}`));
+      }
+      navigationButtons.push(Markup.button.callback(`${currentPage + 1}/${pageCount}`, "noop"));
+      if (currentPage < pageCount - 1) {
+        navigationButtons.push(Markup.button.callback("Next", `page:${sessionId}:${currentPage + 1}`));
+      }
+      buttons.push(navigationButtons);
+    }
+
+    return Markup.inlineKeyboard(buttons);
   }
 
   function buildTrackActionButtons(sessionId, trackIndex, track) {
-    const buttons = [[Markup.button.callback("试听", `pv:${sessionId}:${trackIndex}`)]];
+    const buttons = [[Markup.button.callback("Preview", `pv:${sessionId}:${trackIndex}`)]];
 
     track.qualities.forEach((quality, qualityIndex) => {
       buttons.push([
         Markup.button.callback(
-          `下载 ${truncate(formatQuality(quality), 40)}`,
+          `Download ${truncate(formatQuality(quality), 40)}`,
           `dl:${sessionId}:${trackIndex}:${qualityIndex}`,
         ),
       ]);
     });
 
     if (track.qualities.length === 0) {
-      buttons.push([Markup.button.callback("无可用音质", "noop")]);
+      buttons.push([Markup.button.callback("No quality available", "noop")]);
     }
 
     return Markup.inlineKeyboard(buttons);
@@ -122,13 +195,16 @@ function createBot(config) {
       return;
     }
 
+    const actor = getActor(ctx);
+    logEvent("info", "Received /start.", actor);
+
     await ctx.reply(
       [
-        "发送歌名即可搜索。",
-        "选中歌曲后可以先试听，再选择音质下载。",
+        "Send a song name to search.",
+        "After selecting a track, you can preview it or choose a quality to download.",
         config.downloadDir
-          ? `当前会自动保存到本地目录：${config.downloadDir}`
-          : "当前未配置本地下载目录，只返回下载链接。",
+          ? `Local downloads are enabled: ${config.downloadDir}`
+          : "Local downloads are disabled. The bot will return the download link only.",
       ].join("\n"),
     );
   });
@@ -138,7 +214,9 @@ function createBot(config) {
       return;
     }
 
-    await ctx.reply("直接发送歌曲名，例如：Adele、Hotel California、周杰伦 稻香");
+    const actor = getActor(ctx);
+    logEvent("info", "Received /help.", actor);
+    await ctx.reply("Send a song title directly, for example: Adele, Hotel California, Jay Chou Dao Xiang");
   });
 
   bot.action("noop", async (ctx) => {
@@ -148,32 +226,72 @@ function createBot(config) {
     await ctx.answerCbQuery();
   });
 
+  bot.action(/^page:([0-9a-f]+):(\d+)$/, async (ctx) => {
+    if (!(await ensureAuthorized(ctx))) {
+      return;
+    }
+
+    const [, sessionId, pageRaw] = ctx.match;
+    const actor = getActor(ctx);
+    const session = store.get(ctx.chat.id, sessionId);
+    if (!session) {
+      logEvent("warn", "Page action on expired session.", { ...actor, sessionId });
+      await ctx.answerCbQuery("Search session expired. Please search again.", { show_alert: true });
+      return;
+    }
+
+    const page = normalizeSearchPage(session.tracks, Number(pageRaw));
+
+    try {
+      await ctx.editMessageText(buildSearchMessage(session.query, session.tracks, page), {
+        parse_mode: "HTML",
+        ...buildTrackButtons(sessionId, session.tracks, page),
+      });
+      logEvent("info", "Changed search result page.", { ...actor, sessionId, page: page + 1 });
+      await ctx.answerCbQuery();
+    } catch (error) {
+      logError("Failed to change search result page.", error, { ...actor, sessionId, page: page + 1 });
+      await ctx.answerCbQuery("Failed to change page. Please try again later.", { show_alert: true });
+    }
+  });
+
   bot.action(/^pick:([0-9a-f]+):(\d+)$/, async (ctx) => {
     if (!(await ensureAuthorized(ctx))) {
       return;
     }
 
     const [, sessionId, trackIndexRaw] = ctx.match;
+    const actor = getActor(ctx);
     const session = store.get(ctx.chat.id, sessionId);
     if (!session) {
-      await ctx.answerCbQuery("搜索结果已过期，请重新搜索。", { show_alert: true });
+      logEvent("warn", "Track pick on expired session.", { ...actor, sessionId });
+      await ctx.answerCbQuery("Search session expired. Please search again.", { show_alert: true });
       return;
     }
 
     const trackIndex = Number(trackIndexRaw);
     const track = session.tracks[trackIndex];
     if (!track) {
-      await ctx.answerCbQuery("歌曲不存在。", { show_alert: true });
+      logEvent("warn", "Track pick referenced missing track.", { ...actor, sessionId, trackIndex });
+      await ctx.answerCbQuery("Track not found.", { show_alert: true });
       return;
     }
 
-    await ctx.answerCbQuery("可以试听或下载");
+    logEvent("info", "Selected track.", {
+      ...actor,
+      sessionId,
+      trackIndex,
+      trackName: track.name,
+      artist: track.artist,
+    });
+
+    await ctx.answerCbQuery("Track selected.");
     await ctx.reply(
       [
         `<b>${escapeHtml(track.name)}</b> - ${escapeHtml(track.artist)}`,
-        `专辑：${escapeHtml(track.albumName)}`,
-        `时长：${formatDuration(track.duration)} | 平台：${escapeHtml(track.platform)}`,
-        "先试听，或直接选择要下载的音质：",
+        `Album: ${escapeHtml(track.albumName)}`,
+        `Duration: ${formatDuration(track.duration)} | Platform: ${escapeHtml(track.platform)}`,
+        "You can preview first, or choose a quality to download.",
       ].join("\n"),
       {
         parse_mode: "HTML",
@@ -188,36 +306,67 @@ function createBot(config) {
     }
 
     const [, sessionId, trackIndexRaw] = ctx.match;
+    const actor = getActor(ctx);
     const session = store.get(ctx.chat.id, sessionId);
     if (!session) {
-      await ctx.answerCbQuery("搜索结果已过期，请重新搜索。", { show_alert: true });
+      logEvent("warn", "Preview on expired session.", { ...actor, sessionId });
+      await ctx.answerCbQuery("Search session expired. Please search again.", { show_alert: true });
       return;
     }
 
     const trackIndex = Number(trackIndexRaw);
     const track = session.tracks[trackIndex];
     if (!track) {
-      await ctx.answerCbQuery("歌曲不存在。", { show_alert: true });
+      logEvent("warn", "Preview referenced missing track.", { ...actor, sessionId, trackIndex });
+      await ctx.answerCbQuery("Track not found.", { show_alert: true });
       return;
     }
 
     const previewQuality = musicClient.pickPreviewQuality(track);
     if (!previewQuality) {
-      await ctx.answerCbQuery("当前歌曲没有可试听的音频。", { show_alert: true });
+      logEvent("warn", "Preview unavailable for track.", {
+        ...actor,
+        sessionId,
+        trackIndex,
+        trackName: track.name,
+      });
+      await ctx.answerCbQuery("No preview audio is available for this track.", { show_alert: true });
       return;
     }
 
-    await ctx.answerCbQuery("正在获取试听音频...");
+    logEvent("info", "Starting preview fetch.", {
+      ...actor,
+      sessionId,
+      trackIndex,
+      trackName: track.name,
+      artist: track.artist,
+      quality: formatQuality(previewQuality),
+    });
+    await ctx.answerCbQuery("Fetching preview...");
 
     try {
       const previewUrl = await musicClient.getDownloadUrl(track, previewQuality);
       await ctx.replyWithAudio(previewUrl, {
-        caption: [`${track.name} - ${track.artist}`, `试听音质：${formatQuality(previewQuality)}`].join("\n"),
+        caption: [`${track.name} - ${track.artist}`, `Preview quality: ${formatQuality(previewQuality)}`].join("\n"),
         title: track.name,
         performer: track.artist,
       });
+      logEvent("info", "Preview sent.", {
+        ...actor,
+        sessionId,
+        trackIndex,
+        trackName: track.name,
+        artist: track.artist,
+      });
     } catch (error) {
-      await ctx.reply(`试听失败：${error.message || "Unknown error"}`);
+      logError("Preview failed.", error, {
+        ...actor,
+        sessionId,
+        trackIndex,
+        trackName: track.name,
+        artist: track.artist,
+      });
+      await ctx.reply(`Preview failed: ${error.message || "Unknown error"}`);
     }
   });
 
@@ -227,9 +376,11 @@ function createBot(config) {
     }
 
     const [, sessionId, trackIndexRaw, qualityIndexRaw] = ctx.match;
+    const actor = getActor(ctx);
     const session = store.get(ctx.chat.id, sessionId);
     if (!session) {
-      await ctx.answerCbQuery("搜索结果已过期，请重新搜索。", { show_alert: true });
+      logEvent("warn", "Download on expired session.", { ...actor, sessionId });
+      await ctx.answerCbQuery("Search session expired. Please search again.", { show_alert: true });
       return;
     }
 
@@ -239,11 +390,28 @@ function createBot(config) {
     const quality = track?.qualities?.[qualityIndex];
 
     if (!track || !quality) {
-      await ctx.answerCbQuery("音质不存在。", { show_alert: true });
+      logEvent("warn", "Download referenced missing track or quality.", {
+        ...actor,
+        sessionId,
+        trackIndex,
+        qualityIndex,
+      });
+      await ctx.answerCbQuery("Quality not found.", { show_alert: true });
       return;
     }
 
-    await ctx.answerCbQuery("正在处理下载...");
+    const downloadMeta = {
+      ...actor,
+      sessionId,
+      trackIndex,
+      qualityIndex,
+      trackName: track.name,
+      artist: track.artist,
+      quality: formatQuality(quality),
+    };
+
+    logEvent("info", "Starting download.", downloadMeta);
+    await ctx.answerCbQuery("Processing download...");
 
     try {
       let localDownload = null;
@@ -253,29 +421,47 @@ function createBot(config) {
         }
       } catch (error) {
         localDownload = { error };
+        logError("Local download failed.", error, downloadMeta);
       }
 
       const downloadUrl = localDownload?.downloadUrl || (await musicClient.getDownloadUrl(track, quality));
       const lines = [
         `<b>${escapeHtml(track.name)}</b> - ${escapeHtml(track.artist)}`,
-        `音质：${escapeHtml(formatQuality(quality))}`,
+        `Quality: ${escapeHtml(formatQuality(quality))}`,
       ];
 
       if (localDownload?.filePath) {
-        lines.push(`已保存到：<code>${escapeHtml(localDownload.filePath)}</code>`);
+        await ctx.reply(
+          [
+            "<b>Download Completed</b>",
+            `<b>${escapeHtml(track.name)}</b> - ${escapeHtml(track.artist)}`,
+            `Saved to: <code>${escapeHtml(localDownload.filePath)}</code>`,
+          ].join("\n"),
+          {
+            parse_mode: "HTML",
+          },
+        );
+        lines.push(`Saved to: <code>${escapeHtml(localDownload.filePath)}</code>`);
+        logEvent("info", "Download completed and saved locally.", {
+          ...downloadMeta,
+          filePath: localDownload.filePath,
+        });
       } else if (localDownload?.error) {
-        lines.push(`本地保存失败：${escapeHtml(localDownload.error.message || "Unknown error")}`);
+        lines.push(`Local save failed: ${escapeHtml(localDownload.error.message || "Unknown error")}`);
+      } else {
+        logEvent("info", "Download URL generated without local save.", downloadMeta);
       }
 
-      lines.push("下载链接：");
+      lines.push("Download URL:");
       lines.push(`<code>${escapeHtml(downloadUrl)}</code>`);
 
       await ctx.reply(lines.join("\n"), {
         parse_mode: "HTML",
-        ...Markup.inlineKeyboard([[Markup.button.url("打开下载链接", downloadUrl)]]),
+        ...Markup.inlineKeyboard([[Markup.button.url("Open Download URL", downloadUrl)]]),
       });
     } catch (error) {
-      await ctx.reply(`下载失败：${error.message || "Unknown error"}`);
+      logError("Download failed.", error, downloadMeta);
+      await ctx.reply(`Download failed: ${error.message || "Unknown error"}`);
     }
   });
 
@@ -289,22 +475,32 @@ function createBot(config) {
       return;
     }
 
-    await ctx.reply(`正在搜索：${query}`);
+    const actor = getActor(ctx);
+    logEvent("info", "Starting search.", { ...actor, query });
+    await ctx.reply(`Searching: ${query}`);
 
     try {
       const tracks = await musicClient.searchSongs(query);
       if (tracks.length === 0) {
-        await ctx.reply("没有搜索到结果。可以换个关键词，或加上歌手名再试一次。");
+        logEvent("info", "Search returned no results.", { ...actor, query });
+        await ctx.reply("No results found. Try a different keyword or include the artist name.");
         return;
       }
 
       const sessionId = store.create(ctx.chat.id, query, tracks);
-      await ctx.reply(buildSearchMessage(query, tracks), {
+      logEvent("info", "Search completed.", {
+        ...actor,
+        query,
+        resultCount: tracks.length,
+        sessionId,
+      });
+      await ctx.reply(buildSearchMessage(query, tracks, 0), {
         parse_mode: "HTML",
-        ...buildTrackButtons(sessionId, tracks),
+        ...buildTrackButtons(sessionId, tracks, 0),
       });
     } catch (error) {
-      await ctx.reply(`搜索失败：${error.message || "Unknown error"}`);
+      logError("Search failed.", error, { ...actor, query });
+      await ctx.reply(`Search failed: ${error.message || "Unknown error"}`);
     }
   });
 
