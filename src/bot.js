@@ -3,7 +3,7 @@ const { HttpsProxyAgent } = require("https-proxy-agent");
 const { Markup, Telegraf } = require("telegraf");
 
 const { MusicClient } = require("./music-client");
-const { escapeHtml, formatDuration, formatQuality, formatQualityTag, truncate } = require("./utils");
+const { escapeHtml, formatDuration, formatQuality, formatQualityTag, pickBestQualityTag, truncate } = require("./utils");
 
 class SearchSessionStore {
   constructor() {
@@ -148,9 +148,9 @@ function createBot(config) {
     const pageCount = getSearchPageCount(tracks);
     const buttons = pageTracks.map((track, pageIndex) => {
       const index = startIndex + pageIndex;
-      const qualityTags = track.qualities.map((quality) => formatQualityTag(quality)).join("/");
-      const label = qualityTags
-        ? `${index + 1}. [${qualityTags}] ${truncate(`${track.name} - ${track.artist}`, 40)}`
+      const bestTag = pickBestQualityTag(track.qualities);
+      const label = bestTag
+        ? `${index + 1}. [${bestTag}] ${truncate(`${track.name} - ${track.artist}`, 44)}`
         : `${index + 1}. ${truncate(`${track.name} - ${track.artist}`, 48)}`;
       return [
         Markup.button.callback(
