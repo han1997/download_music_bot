@@ -3,7 +3,7 @@ const { HttpsProxyAgent } = require("https-proxy-agent");
 const { Markup, Telegraf } = require("telegraf");
 
 const { MusicClient } = require("./music-client");
-const { escapeHtml, formatDuration, formatQuality, truncate } = require("./utils");
+const { escapeHtml, formatDuration, formatQuality, formatQualityTag, truncate } = require("./utils");
 
 class SearchSessionStore {
   constructor() {
@@ -129,11 +129,11 @@ function createBot(config) {
 
     pageTracks.forEach((track, pageIndex) => {
       const index = startIndex + pageIndex;
-      const qualityText = track.qualities.map((quality) => formatQuality(quality)).join(" / ");
+      const qualityTags = track.qualities.map((quality) => formatQualityTag(quality)).join(" | ");
       lines.push(`${index + 1}. <b>${escapeHtml(track.name)}</b> - ${escapeHtml(track.artist)}`);
       lines.push(`Album: ${escapeHtml(track.albumName)}`);
       lines.push(`Duration: ${formatDuration(track.duration)} | Platform: ${escapeHtml(track.platform)}`);
-      lines.push(`Quality: ${escapeHtml(qualityText || "Unknown")}`);
+      lines.push(`音质: ${escapeHtml(qualityTags || "未知")}`);
       lines.push("");
     });
 
@@ -148,9 +148,13 @@ function createBot(config) {
     const pageCount = getSearchPageCount(tracks);
     const buttons = pageTracks.map((track, pageIndex) => {
       const index = startIndex + pageIndex;
+      const qualityTags = track.qualities.map((quality) => formatQualityTag(quality)).join("/");
+      const label = qualityTags
+        ? `${index + 1}. [${qualityTags}] ${truncate(`${track.name} - ${track.artist}`, 40)}`
+        : `${index + 1}. ${truncate(`${track.name} - ${track.artist}`, 48)}`;
       return [
         Markup.button.callback(
-          `${index + 1}. ${truncate(`${track.name} - ${track.artist}`, 48)}`,
+          label,
           `pick:${sessionId}:${index}`,
         ),
       ];
@@ -177,7 +181,7 @@ function createBot(config) {
     track.qualities.forEach((quality, qualityIndex) => {
       buttons.push([
         Markup.button.callback(
-          `Download ${truncate(formatQuality(quality), 40)}`,
+          `Download ${truncate(formatQualityTag(quality), 40)}`,
           `dl:${sessionId}:${trackIndex}:${qualityIndex}`,
         ),
       ]);
@@ -286,11 +290,13 @@ function createBot(config) {
     });
 
     await ctx.answerCbQuery("Track selected.");
+    const qualityTags = track.qualities.map((quality) => formatQualityTag(quality)).join(" | ");
     await ctx.reply(
       [
         `<b>${escapeHtml(track.name)}</b> - ${escapeHtml(track.artist)}`,
         `Album: ${escapeHtml(track.albumName)}`,
         `Duration: ${formatDuration(track.duration)} | Platform: ${escapeHtml(track.platform)}`,
+        `音质: ${escapeHtml(qualityTags || "未知")}`,
         "You can preview first, or choose a quality to download.",
       ].join("\n"),
       {
